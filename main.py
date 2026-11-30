@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -704,28 +705,31 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    # If GEMINI_API_KEY is set, use Gemini for every model role. Otherwise
+    # forecasting-tools picks its default models from the other keys.
+    use_gemini = bool(os.getenv("GEMINI_API_KEY"))
+    gemini_llms = None
+    if use_gemini:
+        small = GeneralLlm(
+            model="gemini/gemini-3.5-flash-lite", temperature=1, timeout=120, allowed_tries=3
+        )
+        gemini_llms = {
+            "default": GeneralLlm(
+                model="gemini/gemini-3.8-flash", temperature=1, timeout=120, allowed_tries=3
+            ),
+            "summarizer": small,
+            "parser": small,
+            "researcher": "no_research",  # no news search yet
+        }
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=3 if use_gemini else 5,  # 3: save free quota
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        llms=gemini_llms,
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
