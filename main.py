@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -18,6 +19,7 @@ from bot_helpers import (
 silence_noisy_dependencies()
 
 from forecasting_tools import (
+    DataOrganizer,
     AskNewsSearcher,
     BinaryQuestion,
     ForecastBot,
@@ -44,6 +46,11 @@ from forecasting_tools import (
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+
+MAX_RESEARCH_CHARS = 6000
+MAX_COMMENT_REASONING_CHARS = 900
+MAX_QUESTIONS_PER_RUN = 5  # per tournament; the next scheduled run takes the others
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -125,7 +132,39 @@ class FallTemplateBot2026(ForecastBot):
         1  # Set this to whatever works for your search-provider/ai-model rate limits
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
-    _structure_output_validation_samples = 2
+    _structure_output_validation_samples = 1
+
+    ##################################### COMMENT ######################################
+
+    def _create_unified_explanation(
+        self,
+        question,
+        research_prediction_collections,
+        aggregated_prediction,
+        final_cost,
+        time_spent_in_minutes,
+    ) -> str:
+        """Short public comment: the prediction and the end of the reasoning."""
+        report_type = DataOrganizer.get_report_type_for_question_type(type(question))
+        collection = research_prediction_collections[0]
+        reasoning = collection.predictions[0].reasoning.replace("#", "").strip()
+        if len(reasoning) > MAX_COMMENT_REASONING_CHARS:
+            reasoning = "..." + reasoning[-MAX_COMMENT_REASONING_CHARS:]
+        readable = report_type.make_readable_prediction(aggregated_prediction)
+        news = "recent news articles" if collection.research_report.strip() else "no news"
+        return "\n".join(
+            [
+                "# SUMMARY",
+                f"Prediction: {readable}",
+                "",
+                "# RESEARCH",
+                f"Inputs: question text and {news}.",
+                "",
+                "# FORECASTS",
+                "## R1: Reasoning",
+                reasoning,
+            ]
+        )
 
     ##################################### RESEARCH #####################################
 
@@ -166,7 +205,8 @@ class FallTemplateBot2026(ForecastBot):
                 research = ""
             else:
                 research = await self.get_llm("researcher", "llm").invoke(prompt)
-            logger.info(f"Found Research for URL {question.page_url}:\n{research}")
+            research = research[:MAX_RESEARCH_CHARS]
+            logger.info(f"Found Research for URL {question.page_url} ({len(research)} chars)")
             return research
 
     @staticmethod
@@ -249,14 +289,21 @@ class FallTemplateBot2026(ForecastBot):
             {self._create_resolved_question_parsing_message()}
             """
         )
-        binary_prediction: BinaryPrediction = await structure_output(
-            reasoning,
-            BinaryPrediction,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
+        found = re.findall(
+            r"probability\W{0,6}?([0-9]{1,3}(?:\.[0-9]+)?)\s*%", reasoning, re.IGNORECASE
         )
-        decimal_pred = max(0.01, min(0.99, binary_prediction.prediction_in_decimal))
+        if found and 0 <= float(found[-1]) <= 100:
+            raw_pred = float(found[-1]) / 100
+        else:
+            binary_prediction: BinaryPrediction = await structure_output(
+                reasoning,
+                BinaryPrediction,
+                model=self.get_llm("parser", "llm"),
+                num_validation_samples=self._structure_output_validation_samples,
+                additional_instructions=parsing_instructions,
+            )
+            raw_pred = binary_prediction.prediction_in_decimal
+        decimal_pred = max(0.01, min(0.99, raw_pred))
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
@@ -735,7 +782,8 @@ if __name__ == "__main__":
         logger.info(f"News search: {'AskNews' if has_asknews else 'none'}")
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=3 if use_gemini else 5,  # 3: save free quota
+        predictions_per_research_report=1,  # one LLM call per question to save money
+        enable_summarize_research=False,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
@@ -758,17 +806,19 @@ if __name__ == "__main__":
     # summary printers below.
     client = MetaculusClient()
     if run_mode == "tournament":
-        seasonal_tournament_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
+        forecast_reports = []
+        for tournament_id in (
+            client.CURRENT_AI_COMPETITION_ID,
+            client.CURRENT_MINIBENCH_ID,
+        ):
+            todo = [
+                q
+                for q in client.get_all_open_questions_from_tournament(tournament_id)
+                if not q.already_forecasted
+            ][:MAX_QUESTIONS_PER_RUN]
+            forecast_reports += asyncio.run(
+                template_bot.forecast_questions(todo, return_exceptions=True)
             )
-        )
-        minibench_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_MINIBENCH_ID, return_exceptions=True
-            )
-        )
-        forecast_reports = seasonal_tournament_reports + minibench_reports
     elif run_mode == "metaculus_cup":
         # The Metaculus Cup may be uninitialized near the start of a season
         # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
