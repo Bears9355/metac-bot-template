@@ -144,9 +144,14 @@ class FallTemplateBot2026(ForecastBot):
                 or researcher == "asknews/deep-research/medium-depth"
                 or researcher == "asknews/deep-research/high-depth"
             ):
-                research = await AskNewsSearcher().call_preconfigured_version(
-                    researcher, prompt
-                )
+                try:
+                    research = await AskNewsSearcher().call_preconfigured_version(
+                        researcher, prompt
+                    )
+                except Exception as e:
+                    # A news outage or bad credentials must not cancel the forecast.
+                    logger.warning(f"AskNews failed, forecasting without news: {e}")
+                    research = ""
             elif researcher.startswith("smart-searcher"):
                 model_name = researcher.removeprefix("smart-searcher/")
                 searcher = SmartSearcher(
@@ -708,7 +713,14 @@ if __name__ == "__main__":
     # If GEMINI_API_KEY is set, use one cheap Gemini model for every role.
     # News search uses AskNews only when its credentials are set.
     use_gemini = bool(os.getenv("GEMINI_API_KEY"))
-    has_asknews = bool(os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET"))
+    if os.getenv("ASKNEWS_API_KEY"):
+        # The library prefers OAuth when both are set; drop it so the API key is used.
+        os.environ.pop("ASKNEWS_CLIENT_ID", None)
+        os.environ.pop("ASKNEWS_SECRET", None)
+    has_asknews = bool(
+        os.getenv("ASKNEWS_API_KEY")
+        or (os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET"))
+    )
     gemini_llms = None
     if use_gemini:
         cheap = GeneralLlm(
