@@ -2,6 +2,8 @@ name: Test Bot
 
 on:
   workflow_dispatch:
+  push:
+    branches: [run-test]  # push to this branch to start a test run
 
 # Add concurrency group to prevent parallel runs
 concurrency:
