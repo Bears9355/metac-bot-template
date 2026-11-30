@@ -705,22 +705,22 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # If GEMINI_API_KEY is set, use Gemini for every model role. Otherwise
-    # forecasting-tools picks its default models from the other keys.
+    # If GEMINI_API_KEY is set, use one cheap Gemini model for every role.
+    # News search uses AskNews only when its credentials are set.
     use_gemini = bool(os.getenv("GEMINI_API_KEY"))
+    has_asknews = bool(os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET"))
     gemini_llms = None
     if use_gemini:
-        small = GeneralLlm(
-            model="gemini/gemini-3.5-flash-lite", temperature=1, timeout=120, allowed_tries=3
+        cheap = GeneralLlm(
+            model="gemini/gemini-3.1-flash-lite", temperature=1, timeout=120, allowed_tries=3
         )
         gemini_llms = {
-            "default": GeneralLlm(
-                model="gemini/gemini-3.8-flash", temperature=1, timeout=120, allowed_tries=3
-            ),
-            "summarizer": small,
-            "parser": small,
-            "researcher": "no_research",  # no news search yet
+            "default": cheap,
+            "summarizer": cheap,
+            "parser": cheap,
+            "researcher": "asknews/news-summaries" if has_asknews else "no_research",
         }
+        logger.info(f"News search: {'AskNews' if has_asknews else 'none'}")
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
         predictions_per_research_report=3 if use_gemini else 5,  # 3: save free quota
@@ -773,10 +773,12 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
+        # Only 2 questions per test run, to keep LLM costs low.
+        test_questions = client.get_all_open_questions_from_tournament(
+            "bot-testing-area"
+        )[:2]
         forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
-            )
+            template_bot.forecast_questions(test_questions, return_exceptions=True)
         )
 
     template_bot.log_report_summary(forecast_reports)
