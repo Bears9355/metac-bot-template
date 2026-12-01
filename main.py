@@ -746,12 +746,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode",
         type=str,
-        choices=["tournament", "metaculus_cup", "test_questions"],
+        choices=["tournament", "minibench", "metaculus_cup", "test_questions"],
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
     args = parser.parse_args()
-    run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
+    run_mode: Literal["tournament", "minibench", "metaculus_cup", "test_questions"] = args.mode
 
     check_environment(strict=True)
     publish_to_metaculus = True
@@ -771,7 +771,10 @@ if __name__ == "__main__":
     gemini_llms = None
     if use_gemini:
         cheap = GeneralLlm(
-            model="gemini/gemini-3.1-flash-lite", temperature=1, timeout=120, allowed_tries=3
+            model=os.getenv("TOMO_MODEL") or "gemini/gemini-3.1-flash-lite",
+            temperature=1,
+            timeout=120,
+            allowed_tries=3,
         )
         gemini_llms = {
             "default": cheap,
@@ -799,6 +802,7 @@ if __name__ == "__main__":
         "tournament": "https://www.metaculus.com/tournament/fall-futureeval-2026/",
         "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-fall-2026/",
         "test_questions": "https://www.metaculus.com/tournament/bot-testing-area/",
+        "minibench": "https://www.metaculus.com/tournament/minibench/",
     }
 
     # Dispatch on mode. Each branch produces a list of ForecastReport (or
@@ -819,6 +823,18 @@ if __name__ == "__main__":
             forecast_reports += asyncio.run(
                 template_bot.forecast_questions(todo, return_exceptions=True)
             )
+    elif run_mode == "minibench":
+        # MiniBench only: never the seasonal tournament.
+        todo = [
+            q
+            for q in client.get_all_open_questions_from_tournament(
+                client.CURRENT_MINIBENCH_ID
+            )
+            if not q.already_forecasted
+        ][:MAX_QUESTIONS_PER_RUN]
+        forecast_reports = asyncio.run(
+            template_bot.forecast_questions(todo, return_exceptions=True)
+        )
     elif run_mode == "metaculus_cup":
         # The Metaculus Cup may be uninitialized near the start of a season
         # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
