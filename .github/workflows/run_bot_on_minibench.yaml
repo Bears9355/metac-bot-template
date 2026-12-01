@@ -2,9 +2,9 @@ name: Forecast on MiniBench (free key)
 
 on:
   workflow_dispatch:
-  # Schedule turned off on purpose: uncomment the two lines below to enter MiniBench.
-  # schedule:
-  #   - cron: "13,43 * * * *" # every 30 min
+  # Active since 2026-12-01 (owner's explicit approval). To stop: Actions -> this workflow -> Disable workflow.
+  schedule:
+    - cron: "13,43 * * * *" # every 30 min
 
 # Add concurrency group to prevent parallel runs
 concurrency:
